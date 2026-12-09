@@ -1,0 +1,167 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: pedidos360-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: pedidos360
+    ports:
+    - 5432:5432
+    volumes:
+    - pgdata:/var/lib/postgresql/data
+    - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U postgres
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  rabbit1:
+    image: rabbitmq:3.13-management
+    container_name: rabbit1
+    hostname: rabbit1
+    ports:
+    - 5672:5672
+    - 15672:15672
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_ERLANG_COOKIE: cookie-local-solo-desarrollo
+    volumes:
+    - rabbit1-data:/var/lib/rabbitmq
+    healthcheck: &id001
+      test:
+      - CMD
+      - rabbitmq-diagnostics
+      - -q
+      - ping
+      interval: 10s
+      timeout: 10s
+      retries: 10
+  rabbit2:
+    image: rabbitmq:3.13-management
+    container_name: rabbit2
+    hostname: rabbit2
+    ports:
+    - 5673:5672
+    - 15673:15672
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_ERLANG_COOKIE: cookie-local-solo-desarrollo
+    volumes:
+    - rabbit2-data:/var/lib/rabbitmq
+    depends_on:
+      rabbit1:
+        condition: service_healthy
+    healthcheck: *id001
+  rabbit-init:
+    image: rabbitmq:3.13-management
+    container_name: rabbit-init
+    entrypoint:
+    - /bin/bash
+    - /init/init-cluster.sh
+    environment:
+      RABBIT_MAIN_NODE: rabbit@rabbit1
+      RABBIT_SECOND_NODE: rabbit@rabbit2
+      RABBITMQ_ERLANG_COOKIE: cookie-local-solo-desarrollo
+    volumes:
+    - ./rabbitmq/init-cluster.sh:/init/init-cluster.sh:ro
+    depends_on:
+      rabbit1:
+        condition: service_healthy
+      rabbit2:
+        condition: service_healthy
+  pedidos-service:
+    build: ./backend/pedidos-service
+    container_name: pedidos-service
+    ports:
+    - 8081:8081
+    environment:
+      RABBITMQ_ADDRESSES: rabbit1:5672,rabbit2:5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: pedidos360
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      SERVICE_CATALOGO_URL: http://catalogo-service:8082
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka1:29092,kafka2:29093,kafka3:29094}
+      KAFKA_CREATE_TOPICS: 'false'
+    networks:
+    - default
+    - pedidos360-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbit-init:
+        condition: service_completed_successfully
+  catalogo-service:
+    build: ./backend/catalogo-service
+    container_name: catalogo-service
+    ports:
+    - 8082:8082
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: catalogo360
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka1:29092,kafka2:29093,kafka3:29094}
+      KAFKA_CREATE_TOPICS: 'false'
+    networks:
+    - default
+    - pedidos360-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+  rabbit-admin-service:
+    build: ./backend/rabbit-admin-service
+    container_name: rabbit-admin-service
+    ports:
+    - 8083:8083
+    environment:
+      RABBITMQ_ADDRESSES: rabbit1:5672,rabbit2:5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+    depends_on:
+      rabbit-init:
+        condition: service_completed_successfully
+  kafka-admin-service:
+    build: ./backend/kafka-admin-service
+    container_name: kafka-admin-service
+    ports:
+    - 8084:8084
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka1:29092,kafka2:29093,kafka3:29094}
+    networks:
+    - default
+    - pedidos360-net
+  reporteria-service:
+    build: ./backend/reporteria-service
+    container_name: reporteria-service
+    ports:
+    - 8085:8085
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka1:29092,kafka2:29093,kafka3:29094}
+    networks:
+    - default
+    - pedidos360-net
+  frontend:
+    build: ./frontend
+    container_name: frontend
+    ports:
+    - 4200:80
+    depends_on:
+    - pedidos-service
+    - catalogo-service
+networks:
+  pedidos360-net:
+    external: true
+volumes:
+  pgdata: null
+  rabbit1-data: null
+  rabbit2-data: null
